@@ -1,0 +1,67 @@
+#!/bin/sh
+
+state_dir="${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is not set}/wf-recorder"
+active_dir="$state_dir/active"
+
+start_recording() {
+    file="$HOME/Videos/Screencasts/$(date --iso-8601=ns).mp4"
+    mkdir -p "$HOME/Videos/Screencasts" "$state_dir" || return 1
+
+    if ! mkdir "$active_dir" 2>/dev/null; then
+        notify-send -u critical "Recording" "A recording is already active"
+        return 1
+    fi
+
+    printf '%s\n' "$file" > "$active_dir/file" || return 1
+    "$@" -f "$file" &
+    pid=$!
+    printf '%s\n' "$pid" > "$active_dir/pid" || {
+        kill -INT "$pid"
+        return 1
+    }
+    notify-send -u critical "Recording" "Recording started: $file"
+}
+
+case "$1" in
+    area)
+        notify-send -u critical -t 10000 "Recording" "Select area to start"
+        area=$(slurp) || exit 1
+        [ -n "$area" ] || exit 0
+        start_recording wf-recorder -g "$area"
+        ;;
+    output)
+        output=$(swaymsg -t get_outputs | jq -r '.[] | select(.active) | .name' |
+            rofi -dmenu -p wf-recorder) || exit 1
+        [ -n "$output" ] || exit 0
+        start_recording wf-recorder -o "$output"
+        ;;
+    stop)
+        if [ ! -r "$active_dir/pid" ] || [ ! -r "$active_dir/file" ]; then
+            notify-send -u critical "Recording" "No active recording"
+            exit 1
+        fi
+
+        pid=$(cat "$active_dir/pid") || exit 1
+        file=$(cat "$active_dir/file") || exit 1
+        kill -INT "$pid" 2>/dev/null || :
+        while kill -0 "$pid" 2>/dev/null; do
+            sleep 0.1
+        done
+
+        rm "$active_dir/pid" "$active_dir/file" || exit 1
+        rmdir "$active_dir" || exit 1
+        if [ ! -s "$file" ]; then
+            notify-send -u critical "Recording" "Recording ended without a video file"
+            exit 1
+        fi
+        if ! wl-copy --type video/mp4 < "$file"; then
+            notify-send -u critical "Recording" "Recording saved, but copying it to the clipboard failed"
+            exit 1
+        fi
+        notify-send -u critical "Recording" "Recording saved and copied to clipboard: $file"
+        ;;
+    *)
+        printf 'Usage: %s {area|output|stop}\n' "$0" >&2
+        exit 2
+        ;;
+esac
